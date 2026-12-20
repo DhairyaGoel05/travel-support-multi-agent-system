@@ -168,6 +168,10 @@ def main(argv=None) -> dict:
     args = ap.parse_args(argv)
 
     from app.config import ROOT as _  # noqa: F401  loads .env
+    if not os.getenv("OPENAI_API_KEY"):
+        raise SystemExit("OPENAI_API_KEY is not set. Copy .env.example to .env and add your key.")
+    from app.services.safety import rails
+    rails()  # build the guardrails once before the worker threads start
     cases = load()[: args.limit or None]
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         rows = list(pool.map(lambda c: evaluate_case(c, args.e2e), cases))

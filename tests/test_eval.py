@@ -21,6 +21,7 @@ def offline(monkeypatch, fake_llm, tmp_path):
 
     monkeypatch.setattr("app.agents.supervisor", supervisor)
     monkeypatch.setattr("app.services.safety.allowed", allowed)
+    monkeypatch.setattr("app.services.safety.rails", lambda: None)
     monkeypatch.setattr(run_eval, "RESULTS", tmp_path)
     monkeypatch.delenv("PINECONE_API_KEY", raising=False)
     fake_llm(route="booking", answer="Per policy [P1].")
