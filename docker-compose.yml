@@ -1,0 +1,36 @@
+# App + Postgres. Postgres stores LangGraph checkpoints, chat sessions and pending approvals,
+# so a restart never loses a conversation or an approval waiting on a human.
+#   docker compose up --build        ->  http://localhost:8000
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: travel
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-travel}
+      POSTGRES_DB: travel
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U travel -d travel"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://travel:${POSTGRES_PASSWORD:-travel}@postgres:5432/travel
+      BOOKING_DB_PATH: /app/data/bookings.db
+    ports:
+      - "8000:8000"
+    volumes:
+      - bookingdata:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  bookingdata:
