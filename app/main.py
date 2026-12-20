@@ -1,12 +1,15 @@
 import secrets
 import asyncio
+import hashlib
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from app.config import ROOT
-from app.graph import workflow, finish, pending
+from app.graph import workflow, finish, fresh_state
 from app.services.safety import allowed
+from app.services.store import store, backend
+from app.services.policies import ensure_ingested
 import logging
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, StrictBool
@@ -15,14 +18,19 @@ from app.services.memory import recall
 from langgraph.types import Command
 
 
-sessions = set()
 locks = {}
 
 def session(request):
     sid = request.cookies.get('travel_session')
-    if sid not in sessions:
+    if not store().has_session(sid):
         raise HTTPException(401, 'Reload the application to start a session.')
     return sid
+
+
+def run_config(sid, kind):
+    """Thread config plus LangSmith run metadata (used when LANGSMITH_TRACING=true)."""
+    return {'configurable': {'thread_id': sid}, 'run_name': f'travel-support-{kind}', 'tags': ['travel-support', kind],
+            'metadata': {'session_hash': hashlib.sha256(sid.encode()).hexdigest()[:12]}}
 
 
 
@@ -39,6 +47,8 @@ class ApprovalRequest(BaseModel):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await asyncio.to_thread(clients)
+    await asyncio.to_thread(workflow)
+    await asyncio.to_thread(ensure_ingested)
     yield
 
 
@@ -48,12 +58,18 @@ templates = Jinja2Templates(directory=ROOT / 'app/templates')
 
 
 
+@app.get('/health')
+def health():
+    return {'status': 'ok', 'state_backend': backend()}
+
+
+
 @app.get('/')
 def home(request: Request):
     response = templates.TemplateResponse(request=request, name='index.html')
-    if request.cookies.get('travel_session') not in sessions:
+    if not store().has_session(request.cookies.get('travel_session')):
         sid = secrets.token_urlsafe(32)
-        sessions.add(sid)
+        store().add_session(sid)
         response.set_cookie('travel_session', sid, httponly=True, samesite='strict')
     return response
 
@@ -63,16 +79,16 @@ def home(request: Request):
 async def chat(body: ChatRequest, request: Request):
     sid = session(request)
     async with locks.setdefault(sid, asyncio.Lock()):
-        if sid in pending:
+        if await asyncio.to_thread(store().get_pending, sid):
             raise HTTPException(409,'Resolve pending approval first.')
         try:
             q = body.question.strip()
             if not q or not await allowed([{'role':'user','content':q}]):
                 return {'answer':'Request blocked by safety policy.', 'route':'guardrails'}
-            
+
             history = await asyncio.to_thread(recall,sid,q)
-            state = {'question':q,'compare':body.compare,'memory':history,'results':[],'context':'','query':'','error':'','comparison':{},'usage':{},'answer':''}
-            result = await asyncio.to_thread(workflow().invoke,state,{'configurable':{'thread_id':sid}})
+            state = fresh_state(q, body.compare, history)
+            result = await asyncio.to_thread(workflow().invoke, state, run_config(sid, 'chat'))
             return await finish(result,sid,q)
         except Exception:
             logging.exception('Chat failed')
@@ -84,12 +100,14 @@ async def chat(body: ChatRequest, request: Request):
 async def approve(body: ApprovalRequest, request: Request):
     sid = session(request)
     async with locks.setdefault(sid, asyncio.Lock()):
-        if sid not in pending or pending[sid][0] != body.approval_id:
+        pending = await asyncio.to_thread(store().get_pending, sid)
+        if not pending or not secrets.compare_digest(pending[0], body.approval_id):
             raise HTTPException(409,'No matching pending approval.')
-        _, q = pending[sid]
+        token, q = pending
         try:
-            result = await asyncio.to_thread(workflow().invoke,Command(resume=body.approved),{'configurable':{'thread_id':sid}})
-            pending.pop(sid,None)
+            decision = {'approved': body.approved, 'approval_id': token}
+            result = await asyncio.to_thread(workflow().invoke, Command(resume=decision), run_config(sid, 'approval'))
+            await asyncio.to_thread(store().clear_pending, sid)
             return await finish(result,sid,q)
         except Exception:
             logging.exception('Approval failed')

@@ -164,6 +164,30 @@ def check_refund_eligibility(booking_ref: str, last_name: str) -> dict:
         return {"ref": row["ref"], **_quote(row)}
 
 
+def _validate_change(row: sqlite3.Row, new_date: str) -> date:
+    if row["status"] != "confirmed":
+        raise ValueError(f"Booking is already {row['status']}.")
+    try:
+        target = date.fromisoformat(new_date)
+    except ValueError:
+        raise ValueError("new_date must be in YYYY-MM-DD format.") from None
+    if target <= date.today():
+        raise ValueError("New date must be in the future.")
+    if target.isoformat() == row["travel_date"]:
+        raise ValueError("The booking is already on that date.")
+    return target
+
+
+@mcp.tool()
+def quote_date_change(booking_ref: str, last_name: str, new_date: str) -> dict:
+    """Check whether a booking can move to new_date (YYYY-MM-DD) and quote the change fee. Changes nothing."""
+    with _db() as conn:
+        row = _verified(conn, booking_ref, last_name)
+        target = _validate_change(row, new_date)
+        return {"ref": row["ref"], "old_date": row["travel_date"], "new_date": target.isoformat(),
+                "fare_class": row["fare_class"], "change_fee_inr": DATE_CHANGE_FEE[row["fare_class"]]}
+
+
 # --------------------------------------------- write tools (approval required)
 
 
@@ -199,15 +223,8 @@ def change_travel_date(booking_ref: str, last_name: str, new_date: str, approval
         if (prior := _replayed(conn, approval_id)) is not None:
             return prior
         row = _verified(conn, booking_ref, last_name)
-        if row["status"] != "confirmed":
-            raise ValueError(f"Booking is already {row['status']}.")
-        try:
-            target = date.fromisoformat(new_date)
-        except ValueError:
-            raise ValueError("new_date must be in YYYY-MM-DD format.") from None
-        if target <= date.today():
-            raise ValueError("New date must be in the future.")
-        fee = DATE_CHANGE_FEE[row["fare_class"]]
+        target = _validate_change(row, new_date)
+        fee =DATE_CHANGE_FEE[row["fare_class"]]
         conn.execute(
             "UPDATE bookings SET travel_date = ?, amount_inr = amount_inr + ?, updated_at = ? WHERE ref = ?",
             (target.isoformat(), fee, _now(), row["ref"]),
