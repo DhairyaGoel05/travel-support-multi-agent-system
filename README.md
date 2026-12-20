@@ -1,5 +1,13 @@
 # 🌍 Travel Support Agent — End-to-End Multi-Agent AI System
 
+> **Extended version.** Based on [entbappy's Travel & Tourism multi-agent template](https://github.com/entbappy/Travel-Tourism-Customer-Support-Multi-Agent-System) (Apache-2.0). Added in this fork:
+> - **Booking MCP server** (`app/services/booking_mcp_server.py`): SQLite-backed mock booking backend exposed as MCP tools (`get_booking`, `check_refund_eligibility`, `cancel_booking`, `change_travel_date`, `get_audit_log`) with customer verification, fare-rule refund quotes, approval-gated writes, idempotent replays and an audit log.
+> - **Production Dockerfile**: multi-stage build, non-root user, healthcheck.
+>
+> Run the MCP server: `python -m app.services.booking_mcp_server` · Inspect it: `npx @modelcontextprotocol/inspector python -m app.services.booking_mcp_server`
+> Run with Docker: `docker build -t travel-support . && docker run --env-file .env -p 8000:8000 travel-support`
+
+
 > Build an intelligent travel and tourism customer support application with LangGraph, **Ateve Web Search**, NVIDIA NeMo Guardrails, Pinecone Memory and Human-in-the-Loop (HITL).
 
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white) ![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?logo=fastapi) ![LangGraph](https://img.shields.io/badge/LangGraph-Multi--Agent-176B52) ![Ateve](https://img.shields.io/badge/Ateve-Web%20Search-2563EB) ![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)
