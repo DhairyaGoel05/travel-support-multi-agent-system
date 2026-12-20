@@ -1,268 +1,228 @@
-# 🌍 Travel Support Agent — End-to-End Multi-Agent AI System
+# 🌍 Travel Support Agent — Multi-Agent System with MCP, Human Approval and Evals
 
-> **Extended version.** Based on [entbappy's Travel & Tourism multi-agent template](https://github.com/entbappy/Travel-Tourism-Customer-Support-Multi-Agent-System) (Apache-2.0). Added in this fork:
-> - **Booking MCP server** (`app/services/booking_mcp_server.py`): SQLite-backed mock booking backend exposed as MCP tools (`get_booking`, `check_refund_eligibility`, `cancel_booking`, `change_travel_date`, `get_audit_log`) with customer verification, fare-rule refund quotes, approval-gated writes, idempotent replays and an audit log.
-> - **Production Dockerfile**: multi-stage build, non-root user, healthcheck.
->
-> Run the MCP server: `python -m app.services.booking_mcp_server` · Inspect it: `npx @modelcontextprotocol/inspector python -m app.services.booking_mcp_server`
-> Run with Docker: `docker build -t travel-support . && docker run --env-file .env -p 8000:8000 travel-support`
+A travel customer-support assistant built from LangGraph agents. A supervisor routes each request to a support, booking-policy, web-research or approval workflow. Sensitive actions such as cancellations and date changes are quoted, paused for a human decision, then carried out through a **Model Context Protocol (MCP) booking server**, with every state change kept in **Postgres** and every agent measured by an **evaluation suite**.
 
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white) ![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?logo=fastapi) ![LangGraph](https://img.shields.io/badge/LangGraph-Multi--Agent-176B52) ![MCP](https://img.shields.io/badge/MCP-Tool%20Server-6E56CF) ![Postgres](https://img.shields.io/badge/Postgres-Checkpoints-4169E1?logo=postgresql&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white) ![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)
 
-> Build an intelligent travel and tourism customer support application with LangGraph, **Ateve Web Search**, NVIDIA NeMo Guardrails, Pinecone Memory and Human-in-the-Loop (HITL).
+> Built on top of [entbappy's Travel & Tourism multi-agent template](https://github.com/entbappy/Travel-Tourism-Customer-Support-Multi-Agent-System) (Apache-2.0), which provides the supervisor, research agent, NeMo Guardrails, Pinecone memory and chat UI. The additions below are listed in [What this version adds](#-what-this-version-adds).
 
-![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white) ![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?logo=fastapi) ![LangGraph](https://img.shields.io/badge/LangGraph-Multi--Agent-176B52) ![Ateve](https://img.shields.io/badge/Ateve-Web%20Search-2563EB) ![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)
+## 🧩 What this version adds
 
-## 🔎 Ateve — Web Search & Evidence Retrieval
-
-**Explore Ateve and its web search services: [https://ateve.ai/](https://ateve.ai/).**
-
-Ateve is the web search and evidence retrieval integration behind the Research Agent. It enables the application to look beyond the LLM's built-in knowledge and retrieve current travel information from the web.
-
-[![Try Ateve](https://img.shields.io/badge/Try%20Ateve-ateve.ai-2563EB?style=for-the-badge)](https://ateve.ai/)
-
-### Why Ateve?
-
-- **Web search for AI agents:** Retrieve external information about visa rules, airline policies, travel disruptions and other changing facts.
-- **Highlights:** Supply focused excerpts to the LLM rather than unnecessarily long documents.
-- **Structured evidence:** Use extracted text, titles, URLs and publication dates when available.
-- **Source-grounded answers:** Enable numbered citations and source links for users to verify information.
-- **Token efficiency:** Compare actual reported LLM token usage for Highlights and full-text evidence within the application.
-
-The integration is implemented in [`app/services/ateve.py`](app/services/ateve.py).
-
-## 📖 Project overview
-
-Travel Support Agent is a hands-on multi-agent application that routes customer requests to specialized workflows for general travel assistance, booking guidance, current information research and sensitive-action approval. It combines a browser-based chat interface with a FastAPI backend, LangGraph orchestration, OpenAI models, Pinecone semantic memory and NeMo input/output safety checks.
-
-## ✨ Key features
-
-| Feature | Description |
+| Area | What was built |
 |---|---|
-| Multi-agent orchestration | Supervisor routes requests to specialized LangGraph nodes. |
-| **Ateve Web Search** | Retrieves current external evidence for research queries. |
-| Highlights comparison | Optionally generates answers using compact and full-text evidence and reports token usage. |
-| Pinecone memory | Retrieves relevant prior conversation turns within the current session. |
-| NeMo Guardrails | Checks user inputs and generated responses against configured safety policies. |
-| Human-in-the-Loop | Pauses sensitive requests for explicit approval or rejection. |
-| Web interface | Chat UI built with Jinja2, JavaScript and CSS. |
-| FastAPI | Provides chat and approval endpoints. |
+| **Booking MCP server** | [`app/services/booking_mcp_server.py`](app/services/booking_mcp_server.py): a SQLite-backed booking backend exposed as six MCP tools. Customers are verified by reference + last name, refunds and change fees follow fare rules, writes require an approval id, replays of the same approval are idempotent, and every change is written to an audit log. |
+| **Approvals that act** | The approval path now extracts the action, looks the booking up over MCP, shows the human the exact refund or change fee, and only after approval calls `cancel_booking` / `change_travel_date`. All replies on this path are fixed templates filled with booking-service data, so the assistant cannot misstate what happened. |
+| **Durable state** | LangGraph checkpoints, sessions and pending approvals live in Postgres (`PostgresSaver` + two tables). A pending approval survives a server restart, tested against a real database. In-memory fallback for local runs. |
+| **Policy RAG** | Six policy documents in [`docs/policies`](docs/policies) are chunked by section, embedded into a Pinecone namespace and retrieved by the Booking agent, which cites them as `[P1]`, `[P2]`. Keyword (BM25-style) fallback when Pinecone is unavailable. |
+| **Evaluation suite** | 62 labelled requests ([`evals/dataset.jsonl`](evals/dataset.jsonl)) scoring supervisor routing accuracy, guardrail block and false-block rates, latency p50/p95, tokens and cost per request ([`evals/run_eval.py`](evals/run_eval.py)). |
+| **Tests** | 27 pytest tests: MCP tools over a real stdio connection, full approve/decline graph flows, the HTTP API, Postgres persistence across a restart and the eval maths. |
+| **Tracing** | LangSmith-ready: every run is named, tagged by flow and carries a hashed session id. |
+| **Packaging** | Multi-stage Dockerfile (non-root, healthcheck), `docker-compose.yml` with Postgres, `/health` endpoint, `.env.example`. |
 
-## 🏗️ System architecture
+## 📊 Evaluation results
 
-![Multi-agent architecture](docs/Ateve%20Multi-Agent%20Travel%20Support%20Architecture.png)
+<!-- EVAL:START -->
+_Not run yet. With your keys in `.env`, run `python -m evals.run_eval --e2e --update-readme` to fill this table._
+<!-- EVAL:END -->
+
+## 🏗️ Architecture
 
 ```mermaid
 flowchart TD
-    U[User / Chat UI] --> F[FastAPI]
-    F --> G[NeMo Input Guardrails]
-    G -->|Blocked| X[Blocked response]
-    G -->|Passed| M[Recall Pinecone memory]
-    M --> S[LangGraph Supervisor]
-    S --> A[Support Agent]
-    S --> B[Booking Agent]
-    S --> R[Research Agent]
-    S --> H[Approval Node]
-    R --> W[Ateve Web Search]
-    W --> E[Highlights and source evidence]
-    E --> L[Response Agent]
-    A --> L
+    U[Chat UI] --> F[FastAPI]
+    F --> G[NeMo input guardrails]
+    G -->|blocked| X[Blocked response]
+    G -->|passed| M[Recall session memory · Pinecone]
+    M --> S[LangGraph supervisor]
+    S --> A[Support agent]
+    S --> B[Booking agent]
+    S --> R[Research agent]
+    S --> P[Prepare approval]
+    B --> PR[(Policy RAG · Pinecone namespace)]
+    R --> W[Ateve web search]
+    A --> L[Response agent]
     B --> L
-    L --> O[NeMo Output Guardrails]
-    O -->|Blocked| X
-    O -->|Passed| V[Save conversation to Pinecone]
-    H --> D{Human decision}
-    D -->|Approve or reject| C[Fixed confirmation]
-    C --> V
-    V --> Z[Final response]
+    R --> L
+    L --> O[NeMo output guardrails]
+    P -->|lookup + quote| MCP[[Booking MCP server]]
+    P -->|valid proposal| H{{Human approval · LangGraph interrupt}}
+    H -->|approved| MCP
+    MCP --> DB[(SQLite bookings + audit log)]
+    S -.checkpoints.-> PG[(Postgres)]
+    H -.pending approvals.-> PG
+    O --> V[Save turn to Pinecone] --> Z[Answer]
+    H --> Z
 ```
 
-### Agent responsibilities
+### Approval flow
 
-| Agent / node | Responsibility |
+```mermaid
+sequenceDiagram
+    participant C as Customer
+    participant API as FastAPI
+    participant G as LangGraph
+    participant MCP as Booking MCP server
+    participant PG as Postgres
+    C->>API: "Cancel TRV1004, last name Khan"
+    API->>G: supervisor → prepare_approval
+    G->>MCP: get_booking, check_refund_eligibility
+    MCP-->>G: standard fare, refund ₹16,650, fee ₹1,850
+    G->>PG: checkpoint + pending approval
+    API-->>C: "Cancel TRV1004 … Refund ₹16,650. Approve?"
+    C->>API: approve (approval_id)
+    API->>G: resume interrupt
+    G->>MCP: cancel_booking(approval_id)
+    MCP-->>G: cancelled, audit row written
+    API-->>C: "Booking TRV1004 is cancelled. A refund of ₹16,650 …"
+```
+
+### Agents
+
+| Node | Responsibility |
 |---|---|
-| Supervisor | Classifies intent and selects the appropriate route. |
-| Support | Provides general, timeless travel guidance. |
-| Booking | Explains booking and cancellation procedures without executing transactions. |
-| Research | Generates a search query, calls Ateve and prepares evidence. |
-| Response | Synthesizes answers using OpenAI and available context. |
-| Approval | Uses LangGraph interrupts to request a human decision. |
+| Supervisor | Classifies intent and picks a route. |
+| Support | General, timeless travel guidance. |
+| Booking | Answers booking, fare, refund, baggage, hotel and assistance questions from the policy documents, with citations. |
+| Research | Writes a search query, calls Ateve and formats numbered evidence for current facts. |
+| Response | Writes the answer from the evidence with OpenAI. |
+| Prepare approval | Extracts the action, verifies the booking and quotes the refund or change fee over MCP. Asks for missing details instead of guessing. |
+| Approval | Pauses for a human, then carries out the approved change over MCP. |
 
-## 🔎 How Ateve works in this project
+## 🔧 Booking MCP server
 
-1. The supervisor identifies a request requiring current external information.
-2. The Research Agent generates a search query, aiming for primary sources and excluding personal booking references and passport details.
-3. The Ateve client sends an authenticated `POST /v1/search` request with up to five results, Highlights enabled and a text limit of 5,000 characters.
-4. Returned evidence is formatted with numbered references, URLs, publication dates and excerpts where available.
-5. The Response Agent uses the evidence to generate an answer. If search yields no results, it returns a verification warning rather than inventing current facts.
-6. When comparison mode is enabled, the application generates a second answer from full-text evidence and reports both sets of usage metadata. Actual token savings vary by query.
+| Tool | Changes data? | Purpose |
+|---|---|---|
+| `get_booking` | no | Look up a booking (reference + last name). |
+| `check_refund_eligibility` | no | Quote cancellation fee and refund under the fare rules. |
+| `quote_date_change` | no | Validate a new date and quote the change fee. |
+| `cancel_booking` | yes, needs `approval_id` | Cancel and issue the refund. |
+| `change_travel_date` | yes, needs `approval_id` | Move the booking and charge the change fee. |
+| `get_audit_log` | no | Every approved action on a booking. |
 
-Get started with Ateve: **https://ateve.ai/**
+Sample bookings created on first run: `TRV1001` Sharma, `TRV1002` Verma, `TRV1003` Iyer, `TRV1004` Khan, `TRV1005` Das. Inspect the server on its own:
+
+```bash
+npx @modelcontextprotocol/inspector python -m app.services.booking_mcp_server
+```
 
 ## 🧰 Technology stack
 
 | Layer | Technology |
 |---|---|
-| Language | Python 3.12 |
-| Agent orchestration | LangGraph |
+| Orchestration | LangGraph (supervisor, interrupts, checkpoints) |
 | LLM | OpenAI via LangChain (`gpt-4o-mini` by default) |
-| Search | **Ateve Web Search API** |
+| Tools | Model Context Protocol (`mcp` FastMCP server, `langchain-mcp-adapters` client) |
+| State | Postgres (`langgraph-checkpoint-postgres`, `psycopg` pool), SQLite for bookings |
+| Retrieval | Pinecone (session memory + policy namespace), OpenAI `text-embedding-3-small` |
+| Search | Ateve web search API |
 | Safety | NVIDIA NeMo Guardrails |
-| Vector memory | Pinecone |
-| Embeddings | OpenAI `text-embedding-3-small` |
-| Backend | FastAPI, Uvicorn |
-| Frontend | Jinja2, HTML, CSS, JavaScript |
-| Deployment architecture (design) | Docker, GitHub Actions, Amazon ECR, Amazon EC2 |
+| API / UI | FastAPI, Uvicorn, Jinja2, JavaScript |
+| Quality | pytest, labelled evaluation set, LangSmith tracing |
+| Packaging | Docker (multi-stage), Docker Compose |
 
 ## 📁 Project structure
 
 ```text
-Travel-Tourism-Customer-Support-Multi-Agent-System/
 ├── app/
-│   ├── agents.py           # Specialized agents and approval node
-│   ├── config.py           # Environment and LLM configuration
-│   ├── graph.py            # LangGraph workflow and result handling
-│   ├── main.py             # FastAPI application and endpoints
+│   ├── agents.py                  # Supervisor, agents, approval nodes
+│   ├── graph.py                   # LangGraph workflow and result handling
+│   ├── main.py                    # FastAPI endpoints, tracing metadata, /health
+│   ├── config.py
 │   ├── services/
-│   │   ├── ateve.py        # Ateve search and evidence formatting
-│   │   ├── memory.py       # Pinecone semantic memory
-│   │   └── safety.py       # NeMo Guardrails integration
-│   ├── static/             # JavaScript and CSS
-│   └── templates/          # Chat interface
-├── docs/                   # Architecture diagrams and documentation
-├── guardrails/
-│   ├── config.yml          # Guardrail model and flows
-│   └── prompts.yml         # Safety prompts
-├── .gitignore
-├── requirements.txt
-├── LICENSE
-└── README.md
+│   │   ├── booking_mcp_server.py  # MCP booking backend (FastMCP + SQLite)
+│   │   ├── booking_tools.py       # MCP client used by the approval nodes
+│   │   ├── policies.py            # Policy chunking, ingestion and retrieval
+│   │   ├── store.py               # Postgres / in-memory sessions, approvals, checkpoints
+│   │   ├── ateve.py               # Web search
+│   │   ├── memory.py              # Pinecone session memory
+│   │   └── safety.py              # NeMo Guardrails
+│   ├── static/  templates/        # Chat UI
+├── docs/policies/                 # Policy documents for RAG
+├── evals/                         # Labelled dataset + evaluation runner
+├── tests/                         # pytest suite
+├── guardrails/                    # NeMo config and prompts
+├── Dockerfile  docker-compose.yml  .env.example
+└── requirements.txt  requirements-dev.txt
 ```
 
 ## 🚀 Getting started
 
-### 1. Prerequisites
-
-- Python 3.12 and pip (or Conda)
-- OpenAI API key
-- **Ateve API key** — visit [ateve.ai](https://ateve.ai/)
-- Pinecone API key and access to a supported serverless region
-
-### 2. Install dependencies
-
-Download or clone this repository, then open a terminal in its root directory.
+### With Docker (app + Postgres)
 
 ```bash
-conda create -n project python=3.12 -y
-conda activate project
-pip install -r requirements.txt
+cp .env.example .env        # add OPENAI_API_KEY, ATEVE_API_KEY, PINECONE_API_KEY
+docker compose up --build
 ```
 
-Alternatively, create a virtual environment with `python -m venv .venv`, activate it for your operating system and install the same requirements.
+Open http://localhost:8000. Policies are ingested into Pinecone on first start.
 
-### 3. Configure environment variables
-
-Create a `.env` file in the project root using your own credentials:
-
-```dotenv
-OPENAI_API_KEY=your_openai_api_key
-ATEVE_API_KEY=your_ateve_api_key
-PINECONE_API_KEY=your_pinecone_api_key
-
-OPENAI_MODEL=gpt-4o-mini
-ATEVE_BASE_URL=https://api.ateve.ai
-PINECONE_INDEX_NAME=travel-support-memory
-PINECONE_CLOUD=aws
-PINECONE_REGION=us-east-1
-```
-
-The Pinecone index is initialized on startup if it does not exist. An existing index must be dense, 1,536-dimensional and use cosine similarity. The NeMo model is configured separately in `guardrails/config.yml`.
-
-> Never commit or distribute your `.env` file or API credentials. API usage may incur provider charges.
-
-### 4. Run the application
+### Locally
 
 ```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
+cp .env.example .env        # fill in keys; leave DATABASE_URL empty for in-memory state
 uvicorn app.main:app --reload
 ```
 
-Open [http://127.0.0.1:8000](http://127.0.0.1:8000) in your browser. Interactive API documentation is available at [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs).
+Re-ingest the policy documents after editing them:
 
-## 💬 Example use cases
+```bash
+python -m app.services.policies ingest
+python -m app.services.policies search "refund on a saver fare"
+```
 
-| Example prompt | Expected workflow |
-|---|---|
-| What should I pack for a long-haul flight? | Support |
-| How do I change a hotel reservation? | Booking guidance |
-| What are the current visa requirements for an Indian citizen visiting Japan? | Research with Ateve |
-| What is the latest baggage policy for Emirates? | Research with Ateve |
-| Cancel my flight reservation. | Human approval (simulation only) |
+## ✅ Tests and evaluation
 
-Try the Highlights comparison option with a research question to inspect the reported token usage.
+```bash
+pytest                                                   # offline: no API keys needed
+TEST_DATABASE_URL=postgresql://travel:travel@localhost:5432/travel pytest tests/test_store.py   # + Postgres
+python -m evals.run_eval                                 # routing + guardrails (needs OpenAI key)
+python -m evals.run_eval --e2e --update-readme           # + end-to-end answers, writes the table above
+```
 
-## 🔌 API reference
+Results are saved to `evals/results/latest.json` (every case, with misroutes listed) and `latest.md`.
+
+## 🔭 Tracing
+
+Set in `.env`:
+
+```dotenv
+LANGSMITH_TRACING=true
+LANGSMITH_API_KEY=...
+LANGSMITH_PROJECT=travel-support-agent
+```
+
+Each request appears as `travel-support-chat` or `travel-support-approval`, showing every agent, MCP tool and LLM call with token counts.
+
+## 🔌 API
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| GET | `/` | Opens the chat interface and establishes a session cookie. |
-| POST | `/api/chat` | Processes a question and optionally compares evidence modes. |
-| POST | `/api/approve` | Resumes a pending approval workflow. |
-| GET | `/docs` | FastAPI interactive API documentation. |
+| GET | `/` | Chat UI; starts a session cookie. |
+| POST | `/api/chat` | `{"question": "...", "compare": false}` |
+| POST | `/api/approve` | `{"approved": true, "approval_id": "..."}` |
+| GET | `/health` | Liveness and state backend (`postgres` or `memory`). |
+| GET | `/docs` | Interactive API docs. |
 
-Chat request example (requires a session cookie from `GET /`):
+## 💬 Try these
 
-```json
-{"question": "What is the latest Emirates baggage policy?", "compare": true}
-```
+| Prompt | Path |
+|---|---|
+| What should I pack for a long-haul flight? | Support |
+| Can I get a refund on a Saver fare 2 weeks before travel? | Booking, cites `[P1]` |
+| Are there disruptions at Delhi airport today? | Research (Ateve) |
+| Cancel booking TRV1004, last name Khan. | Quote → approve → cancelled over MCP |
+| Move TRV1002 for Verma to 20 February 2027. | Quote ₹3,000 fee → approve → moved |
+| Cancel my booking. | Asks for reference and last name |
 
-Approval request example (use the actual ID returned by the chat endpoint and the same session):
+## ⚠️ Limitations
 
-```json
-{"approved": true, "approval_id": "returned_approval_id"}
-```
+- The booking backend is a mock: no real airline, hotel or payment system is connected, and the policies describe a fictional operator.
+- Approvals have no reviewer login; anyone holding the session and approval id can approve.
+- Conversation text is stored in Pinecone; add retention and deletion controls before real use.
+- Guardrails and evaluations reduce risk but do not guarantee safety or accuracy.
 
-## 🧠 Memory, safety and human oversight
+## 🙏 Credits and license
 
-Pinecone stores conversation text and embeddings in session-specific namespaces and retrieves up to four relevant matches for each request. NeMo Guardrails checks inputs and generated outputs, including the optional comparison answer. Fixed approval confirmations follow a separate path.
-
-Sensitive actions such as refunds, cancellations, payments and booking modifications trigger a LangGraph interrupt. Approval resumes the workflow but **does not execute a real external transaction**. No airline, hotel or payment booking API is connected.
-
-## ☁️ AWS CI/CD deployment architecture
-
-![AWS deployment architecture](docs/Travel%20Support%20Agent%20AWS%20CI_CD%20Architecture.png)
-
-The documented deployment design uses the following pipeline:
-
-```text
-Developer → GitHub → GitHub Actions → Docker image → Amazon ECR → Amazon EC2
-```
-
-The supplied source archive contains the architecture diagram, but not a Dockerfile or GitHub Actions workflow. Implement those deployment files, configure AWS IAM permissions and secret management, and validate the deployment before using this architecture in a live environment.
-
-## ⚠️ Current limitations and production considerations
-
-- This is an educational implementation; production readiness has not been established.
-- Session tracking, pending approvals and LangGraph checkpoints are in process memory. Restarting the server loses this state; durable storage and authentication are needed for multi-user production deployments.
-- Conversation text is stored in Pinecone. Avoid sensitive personal data and implement retention, deletion and privacy controls before public use.
-- Search evidence may be incomplete or outdated; verify consequential travel information with official providers.
-- Guardrails reduce risk but do not guarantee safety or factual accuracy.
-- Add automated tests, monitoring, rate limiting, HTTPS and secure credential management before deploying publicly.
-
-## 📚 Documentation
-
-- [Project documentation](docs/Travel-Support-AI-Documentation.md)
-- [Implementation order](docs/Travel-Support-AI-Implementation-Order.md)
-- [Ateve](https://ateve.ai/)
-
-## 🎥 Tutorial
-
-**Build an End-to-End Multi-Agent System with NeMo Guardrails, Pinecone Memory, HITL & Ateve**
-
-If this project helps you learn Agentic AI, consider starring the repository and sharing it with other developers.
-
-## 📄 License
-
-Distributed under the [Apache License 2.0](LICENSE).
-
----
-
-**Explore [Ateve](https://ateve.ai/) for web search, Highlights, and evidence retrieval in AI applications.**
+Base template by [entbappy](https://github.com/entbappy/Travel-Tourism-Customer-Support-Multi-Agent-System). Web search by [Ateve](https://ateve.ai/). Distributed under the [Apache License 2.0](LICENSE).
