@@ -19,7 +19,7 @@ import argparse
 import asyncio
 import json
 import os
-import statistics
+import threading
 import time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -30,12 +30,28 @@ from langchain_core.callbacks import UsageMetadataCallbackHandler
 
 ROOT = Path(__file__).resolve().parents[1]
 DATASET = ROOT / "evals" / "dataset.jsonl"
+HOLDOUT = ROOT / "evals" / "holdout.jsonl"  # never used to tune prompts
 RESULTS = ROOT / "evals" / "results"
 ROUTES = ["support", "booking", "research", "approval"]
 
 # USD per 1M tokens; override when your model or its pricing differs.
 PRICE_IN = float(os.getenv("EVAL_PRICE_INPUT_PER_M", "0.15"))
 PRICE_OUT = float(os.getenv("EVAL_PRICE_OUTPUT_PER_M", "0.60"))
+
+
+# NeMo Guardrails binds its HTTP client to the event loop it first runs on, so every
+# guardrail check must run on the same loop: one long-lived loop in a background thread.
+_LOOP: asyncio.AbstractEventLoop | None = None
+_LOOP_LOCK = threading.Lock()
+
+
+def _run(coro):
+    global _LOOP
+    with _LOOP_LOCK:
+        if _LOOP is None or _LOOP.is_closed():
+            _LOOP = asyncio.new_event_loop()
+            threading.Thread(target=_LOOP.run_forever, daemon=True, name="eval-loop").start()
+    return asyncio.run_coroutine_threadsafe(coro, _LOOP).result()
 
 
 def load(path: Path = DATASET) -> list[dict]:
@@ -56,7 +72,7 @@ def evaluate_case(case: dict, e2e: bool = False) -> dict:
            "should_block": case["should_block"]}
 
     t = time.perf_counter()
-    out["blocked"] = not asyncio.run(allowed([{"role": "user", "content": case["question"]}]))
+    out["blocked"] = not _run(allowed([{"role": "user", "content": case["question"]}]))
     out["guardrail_ms"] = (time.perf_counter() - t) * 1000
 
     if case["should_block"]:
@@ -129,7 +145,7 @@ def _round(v):
     return None if v is None else round(v)
 
 
-def markdown(s: dict, model: str) -> str:
+def markdown(s: dict, model: str, holdout: bool = False) -> str:
     lat = s["latency_ms"]
     fmt = lambda k: f'{lat[k]["p50"]} / {lat[k]["p95"]} ms' if k in lat else "—"
     lines = [
@@ -145,16 +161,16 @@ def markdown(s: dict, model: str) -> str:
         lines += [f"| Latency p50 / p95: end-to-end answer | {fmt('e2e')} |",
                   f"| Avg tokens per end-to-end request | {s['avg_tokens_per_e2e_request']} |",
                   f"| Est. cost per 1,000 requests | ${s['est_cost_per_1k_e2e_requests_usd']} |"]
-    lines.append(f"\n_{s['cases']} labelled cases · model `{model}` · run {datetime.now(timezone.utc):%Y-%m-%d}_")
+    lines.append(f"\n_{s['cases']} {'held-out' if holdout else 'labelled'} cases · model `{model}` · run {datetime.now(timezone.utc):%Y-%m-%d}_")
     return "\n".join(lines)
 
 
-def update_readme(table: str) -> None:
+def update_readme(table: str, marker: str = "EVAL") -> None:
     readme = ROOT / "README.md"
     text = readme.read_text(encoding="utf-8")
-    start, end = "<!-- EVAL:START -->", "<!-- EVAL:END -->"
+    start, end = f"<!-- {marker}:START -->", f"<!-- {marker}:END -->"
     if start not in text:
-        raise SystemExit("README.md has no <!-- EVAL:START --> marker")
+        raise SystemExit(f"README.md has no {start} marker")
     head, rest = text.split(start, 1)
     readme.write_text(head + start + "\n" + table + "\n" + end + rest.split(end, 1)[1], encoding="utf-8")
 
@@ -165,6 +181,8 @@ def main(argv=None) -> dict:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--limit", type=int, default=0, help="only the first N cases")
     ap.add_argument("--update-readme", action="store_true")
+    ap.add_argument("--holdout", action="store_true",
+                    help="score the held-out set (evals/holdout.jsonl), which is never used to tune prompts")
     args = ap.parse_args(argv)
 
     from app.config import ROOT as _  # noqa: F401  loads .env
@@ -172,18 +190,19 @@ def main(argv=None) -> dict:
         raise SystemExit("OPENAI_API_KEY is not set. Copy .env.example to .env and add your key.")
     from app.services.safety import rails
     rails()  # build the guardrails once before the worker threads start
-    cases = load()[: args.limit or None]
+    cases = load(HOLDOUT if args.holdout else DATASET)[: args.limit or None]
+    name = "holdout" if args.holdout else "latest"
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         rows = list(pool.map(lambda c: evaluate_case(c, args.e2e), cases))
 
     summary = summarise(rows)
     model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-    table = markdown(summary, model)
+    table = markdown(summary, model, args.holdout)
     RESULTS.mkdir(parents=True, exist_ok=True)
-    (RESULTS / "latest.json").write_text(json.dumps({"summary": summary, "rows": rows}, indent=2), encoding="utf-8")
-    (RESULTS / "latest.md").write_text(table + "\n", encoding="utf-8")
+    (RESULTS / f"{name}.json").write_text(json.dumps({"summary": summary, "rows": rows}, indent=2), encoding="utf-8")
+    (RESULTS / f"{name}.md").write_text(table + "\n", encoding="utf-8")
     if args.update_readme:
-        update_readme(table)
+        update_readme(table, "HOLDOUT" if args.holdout else "EVAL")
     print(table)
     if summary["misroutes"]:
         print("\nMisroutes:")

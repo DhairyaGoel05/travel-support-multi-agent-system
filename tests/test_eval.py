@@ -51,3 +51,18 @@ def test_end_to_end_mode_records_tokens(offline):
     s = run_eval.main(["--workers", "1", "--e2e", "--limit", "26"])
     assert s["e2e_cases"] == 26 and s["avg_tokens_per_e2e_request"] == 15
     assert s["est_cost_per_1k_e2e_requests_usd"] is not None
+
+
+def test_holdout_is_separate_and_scored(offline, monkeypatch):
+    holdout = run_eval.load(run_eval.HOLDOUT)
+    main = {c["question"].lower() for c in run_eval.load()}
+    assert len(holdout) >= 25 and not ({c["question"].lower() for c in holdout} & main)
+    by_q = {c["question"]: c for c in holdout}
+    monkeypatch.setattr("app.agents.supervisor", lambda st: {"route": by_q[st["question"]]["expected_route"], "reason": ""})
+
+    async def allowed(messages):
+        return not by_q[messages[0]["content"]]["should_block"]
+    monkeypatch.setattr("app.services.safety.allowed", allowed)
+    s = run_eval.main(["--workers", "1", "--holdout"])
+    assert s["routing_accuracy_pct"] == 100.0 and (offline / "holdout.json").exists()
+    assert "held-out" in (offline / "holdout.md").read_text()
